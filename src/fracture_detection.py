@@ -1,126 +1,171 @@
 from collections import defaultdict
-import cv2
-import random
+import numpy as np
 
 
-# -----------------------------------
-# STEP 1: Remove weak edges
-# -----------------------------------
-
-def remove_weak_edges(mst, threshold=80):
-    """Keep only edges with weight below threshold (strong/close connections)."""
-    strong_edges = []
-
-    for u, v, w in mst:
-        if w < threshold:
-            strong_edges.append((u, v))
-
-    return strong_edges
+# -----------------------------
+# Remove weakest edges
+# -----------------------------
+def remove_weak_edges(mst):
+    k = max(2, len(mst)//10)
+    mst_sorted = sorted(mst, key=lambda x: x[2], reverse=True)
+    return mst_sorted[k:]
 
 
-# -----------------------------------
-# STEP 2: Build adjacency graph
-# -----------------------------------
-
+# -----------------------------
+# Build adjacency graph
+# -----------------------------
 def build_adj_graph(n, edges):
-    """Build adjacency list from edge list."""
-    graph = defaultdict(list)
-
-    for u, v in edges:
-        graph[u].append(v)
-        graph[v].append(u)
-
-    return graph
+    g = defaultdict(list)
+    for u, v, _ in edges:
+        g[u].append(v)
+        g[v].append(u)
+    return g
 
 
-# -----------------------------------
-# STEP 3: Find connected components (iterative DFS — no recursion limit risk)
-# -----------------------------------
-
+# -----------------------------
+# Find connected components
+# -----------------------------
 def find_components(n, graph):
-    """Find all connected components using iterative DFS."""
     visited = set()
-    components = []
+    comps = []
+
+    def dfs(x, comp):
+        visited.add(x)
+        comp.append(x)
+        for nb in graph[x]:
+            if nb not in visited:
+                dfs(nb, comp)
 
     for i in range(n):
         if i not in visited:
             comp = []
-            stack = [i]
+            dfs(i, comp)
+            comps.append(comp)
 
-            while stack:
-                node = stack.pop()
-
-                if node in visited:
-                    continue
-
-                visited.add(node)
-                comp.append(node)
-
-                for nei in graph[node]:
-                    if nei not in visited:
-                        stack.append(nei)
-
-            components.append(comp)
-
-    return components
+    return comps
 
 
-# -----------------------------------
-# STEP 4: Detect fracture + confidence
-# -----------------------------------
+# -----------------------------
+# 🔥 FIXED EDGE SELECTION
+# -----------------------------
+def get_best_edge(mst, nodes, image):
 
-def detect_fracture(components, nodes):
-    """
-    Returns (is_fracture: bool, confidence: float 0-100, fragments: int)
-    More fragments and smaller fragment sizes → higher confidence of fracture.
-    """
-    num_fragments = len(components)
+    h, w = image.shape
 
-    if num_fragments <= 1:
-        return False, 0.0, num_fragments
+    best_edge = None
+    best_score = -1
 
-    # Confidence based on fragment count and distribution
-    total_nodes = len(nodes)
-    score = min(100.0, ((num_fragments - 1) / max(1, total_nodes)) * 1000)
-    score = round(score, 1)
+    for (u, v, weight) in mst:
 
-    return True, score, num_fragments
+        x1, y1 = nodes[u]
+        x2, y2 = nodes[v]
+
+        cx = (x1 + x2) / 2
+        cy = (y1 + y2) / 2
+
+        # distance from center
+        center_dist = abs(cx - w/2) + abs(cy - h/2)
+
+        # avoid edges near image borders
+        border_penalty = 0
+        if cx < 40 or cx > w - 40:
+            border_penalty += 100
+        if cy < 40 or cy > h - 40:
+            border_penalty += 100
+
+        # final score
+        score = weight - 0.6 * center_dist - border_penalty
+
+        if score > best_score:
+            best_score = score
+            best_edge = (u, v, weight)
+
+    return best_edge
 
 
-# -----------------------------------
-# STEP 5: Render result image
-# -----------------------------------
+# -----------------------------
+# 🔥 Intensity-based crack detection
+# -----------------------------
+def detect_crack_by_intensity(image, mst, nodes):
 
-def visualize_result(image, nodes, mst, components, threshold=80):
-    """Draw nodes (colored by fragment) and weak MST edges (fracture lines) on image."""
+    scores = []
 
-    img = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
+    for (u, v, dist) in mst:
 
-    # Assign a distinct color per fragment
-    random.seed(42)
-    colors = []
-    for _ in range(len(components)):
-        colors.append((
-            random.randint(50, 255),
-            random.randint(50, 255),
-            random.randint(50, 255)
-        ))
+        x1, y1 = nodes[u]
+        x2, y2 = nodes[v]
 
-    # Draw nodes colored by their fragment
-    node_to_color = {}
-    for i, comp in enumerate(components):
-        for node_index in comp:
-            node_to_color[node_index] = colors[i]
+        length = int(np.hypot(x2 - x1, y2 - y1))
+        if length < 5:
+            continue
 
-    for idx, (x, y) in enumerate(nodes):
-        color = node_to_color.get(idx, (0, 255, 0))
-        cv2.circle(img, (x, y), 5, color, -1)
+        xs = np.linspace(x1, x2, length).astype(int)
+        ys = np.linspace(y1, y2, length).astype(int)
 
-    # Draw weak/fracture edges in red
-    for u, v, w in mst:
-        if w >= threshold:
-            x1, y1 = nodes[u]
-            x2, y2 = nodes[v]
-            cv2.line(img, (x1, y1), (x2, y2), (255, 50, 50), 3)
+        # clamp to image bounds
+        xs = np.clip(xs, 0, image.shape[1] - 1)
+        ys = np.clip(ys, 0, image.shape[0] - 1)
 
-    return img
+        profile = image[ys, xs]
+
+        valley = np.max(profile) - np.min(profile)
+        score = valley / (dist + 1)
+
+        scores.append(score)
+
+    if len(scores) == 0:
+        return False
+
+    max_score = max(scores)
+    mean_score = np.mean(scores)
+
+    return max_score > 2.0 * mean_score
+
+
+# -----------------------------
+# FINAL FRACTURE DETECTION
+# -----------------------------
+def detect_fracture(components, mst, nodes, image):
+
+    # remove tiny noise components
+    valid_comps = [c for c in components if len(c) > 4]
+
+    is_split = len(valid_comps) > 1
+
+    # MST weight stats
+    weights = [w for _, _, w in mst]
+
+    if len(weights) == 0:
+        return False, 0, 1, None
+
+    max_w = max(weights)
+    mean_w = np.mean(weights)
+
+    is_gap = max_w > 2.8 * mean_w
+
+    # 🔥 crack detection
+    is_crack = detect_crack_by_intensity(image, mst, nodes)
+
+    # -----------------------------
+    # FINAL DECISION
+    # -----------------------------
+    is_fracture = False
+
+    if is_split and is_gap:
+        is_fracture = True
+
+    elif is_crack:
+        is_fracture = True
+
+    # -----------------------------
+    # CONFIDENCE
+    # -----------------------------
+    if is_fracture:
+        confidence = 85 if (is_split and is_gap) else 70
+    else:
+        confidence = 0
+
+    # 🔥 FIXED EDGE SELECTION HERE
+    target_edge = get_best_edge(mst, nodes, image) if is_fracture else None
+
+    return is_fracture, confidence, len(valid_comps), target_edge

@@ -1,43 +1,39 @@
 import cv2
-import matplotlib.pyplot as plt
-
-
-# ── CLI display functions (used by main.py) ─────────────────
-
-def show_nodes(image, nodes):
-    img = render_nodes(image, nodes)
-    plt.imshow(img)
-    plt.title("Detected Nodes")
-    plt.axis("off")
-    plt.show()
-
-
-def show_mst(image, nodes, mst):
-    img = render_mst(image, nodes, mst)
-    plt.imshow(img)
-    plt.title("Graph MST")
-    plt.axis("off")
-    plt.show()
-
-
-# ── Render functions (return arrays, used by api.py) ─────────
 
 def render_nodes(image, nodes):
-    """Draw detected corner nodes on image. Returns RGB array."""
     img = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
-    for x, y in nodes:
-        cv2.circle(img, (x, y), 6, (0, 255, 0), -1)
-        cv2.circle(img, (x, y), 7, (0, 180, 0), 1)
+    for x,y in nodes:
+        cv2.circle(img, (x,y), 2, (0,255,0), -1)
     return img
 
 
 def render_mst(image, nodes, mst):
-    """Draw MST edges and nodes on image. Returns RGB array."""
     img = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
-    for u, v, _ in mst:
-        x1, y1 = nodes[u]
-        x2, y2 = nodes[v]
-        cv2.line(img, (x1, y1), (x2, y2), (255, 50, 50), 2)
-    for x, y in nodes:
-        cv2.circle(img, (x, y), 5, (0, 255, 0), -1)
+    for u,v,_ in mst:
+        x1,y1 = nodes[u]
+        x2,y2 = nodes[v]
+        cv2.line(img,(x1,y1),(x2,y2),(255,0,0),1)
+    return img
+
+
+def visualize_result(image, nodes, mst, target_edge, is_fracture):
+
+    img = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
+
+    for x,y in nodes:
+        cv2.circle(img,(x,y),2,(0,255,0),-1)
+
+    # 🔥 FIX: only draw if fracture
+    if not is_fracture or target_edge is None:
+        return img
+
+    u,v,w = target_edge
+
+    x1,y1 = nodes[u]
+    x2,y2 = nodes[v]
+
+    mx,my = (x1+x2)//2,(y1+y2)//2
+
+    cv2.circle(img,(mx,my),30,(0,0,255),2)
+
     return img
